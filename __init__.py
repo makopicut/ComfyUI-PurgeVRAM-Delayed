@@ -1,7 +1,5 @@
-import gc
 import time
 import threading
-import torch
 import comfy.model_management as mm
 from server import PromptServer
 
@@ -17,6 +15,7 @@ MODE_CACHE_ONLY = "OFF (Cache Only / Keep in VRAM)"
 
 class PurgeVRAMNode:
     _timer = None
+    _generation = 0
     _lock = threading.Lock()
 
     @classmethod
@@ -48,7 +47,7 @@ class PurgeVRAMNode:
     OUTPUT_NODE = True
 
     @classmethod
-    def IS_CHANGED(cls, anything, delay_seconds=5.0, purge_mode=MODE_FULL_PURGE, notify_ui=True):
+    def IS_CHANGED(cls, **kwargs):
         return time.time()
 
     @classmethod
@@ -61,81 +60,73 @@ class PurgeVRAMNode:
             pass
 
     @classmethod
-    def _is_running(cls):
-        try:
-            q = PromptServer.instance.prompt_queue
-            with q.mutex:
-                if len(q.currently_running) > 0 or len(q.queue) > 0:
-                    return True
-        except Exception as e:
-            print(f"[PurgeVRAM] Queue check error: {e}")
-        return False
-
-    @classmethod
-    def _do_cleanup(cls, purge_mode, notify_ui, timing_label="Delayed"):
-        print(f"[PurgeVRAM] {timing_label} execution -> Mode: {purge_mode}")
-
+    def _request_purge(cls, queue, purge_mode):
+        queue.set_flag("unload_models", True)
         if purge_mode == MODE_FULL_PURGE:
-            mm.unload_all_models()
-            notify_msg = "Full Purge completed (VRAM + RAM cleared)."
-
-        elif purge_mode == MODE_OFFLOAD_RAM:
-            # Move models from VRAM to system RAM while keeping them in ComfyUI's loaded list
-            device = mm.get_torch_device()
-            mm.free_memory(1e30, device)
-            notify_msg = "Models offloaded to RAM (VRAM cleared)."
-
-        else:  # MODE_CACHE_ONLY
-            # Keep models in VRAM, only release unused reserved cache
-            notify_msg = "Unused VRAM cache cleaned (Models kept in VRAM)."
-
-        # Common cache cleanup for all 3 modes
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-            torch.cuda.ipc_collect()
-        mm.soft_empty_cache()
-
-        print(f"[PurgeVRAM] {notify_msg}")
-        cls._send_notification(notify_msg, notify_ui)
+            queue.set_flag("free_memory", True)
 
     @classmethod
-    def _execute_purge(cls, delay_seconds, purge_mode, notify_ui):
+    def _execute_purge(cls, generation, delay_seconds, purge_mode, notify_ui):
         with cls._lock:
+            if generation != cls._generation:
+                return
             try:
-                if cls._is_running():
+                queue = PromptServer.instance.prompt_queue
+                with queue.mutex:
+                    busy = bool(queue.currently_running or queue.queue)
+                    if not busy and purge_mode != MODE_CACHE_ONLY:
+                        cls._request_purge(queue, purge_mode)
+
+                if busy:
                     print(f"[PurgeVRAM] ComfyUI is busy. Postponing purge for {delay_seconds}s...")
                     cls._schedule_timer_unlocked(delay_seconds, purge_mode, notify_ui)
                     return
 
                 cls._timer = None
-                cls._do_cleanup(purge_mode, notify_ui, timing_label="Delayed")
+                if purge_mode == MODE_CACHE_ONLY:
+                    mm.soft_empty_cache()
+                    message = "Unused VRAM cache cleaned (Models kept in VRAM)."
+                else:
+                    message = f"Purge requested: {purge_mode}"
+                print(f"[PurgeVRAM] {message}")
+                cls._send_notification(message, notify_ui)
             except Exception as e:
                 print(f"[PurgeVRAM] Error during purge: {e}")
 
     @classmethod
-    def _schedule_timer_unlocked(cls, delay_seconds, purge_mode, notify_ui):
+    def _cancel_timer_unlocked(cls):
+        cls._generation += 1
         if cls._timer is not None:
             cls._timer.cancel()
+            cls._timer = None
+
+    @classmethod
+    def _schedule_timer_unlocked(cls, delay_seconds, purge_mode, notify_ui):
+        cls._cancel_timer_unlocked()
         cls._timer = threading.Timer(
             delay_seconds,
             cls._execute_purge,
-            args=[delay_seconds, purge_mode, notify_ui]
+            args=[cls._generation, delay_seconds, purge_mode, notify_ui],
         )
         cls._timer.daemon = True
         cls._timer.start()
 
-    def purge(self, anything, delay_seconds=5.0, purge_mode=MODE_FULL_PURGE, notify_ui=True):
-        with self._lock:
-            if PurgeVRAMNode._timer is not None:
-                PurgeVRAMNode._timer.cancel()
-                PurgeVRAMNode._timer = None
-
-            if delay_seconds <= 0:
-                self._do_cleanup(purge_mode, notify_ui, timing_label="Immediate")
-            else:
+    def purge(self, anything, delay_seconds=3.0, purge_mode=MODE_FULL_PURGE, notify_ui=True):
+        cls = type(self)
+        with cls._lock:
+            if delay_seconds > 0:
+                cls._schedule_timer_unlocked(delay_seconds, purge_mode, notify_ui)
                 print(f"[PurgeVRAM] Scheduled ({purge_mode}) in {delay_seconds} seconds.")
-                self._schedule_timer_unlocked(delay_seconds, purge_mode, notify_ui)
+            else:
+                cls._cancel_timer_unlocked()
+                if purge_mode != MODE_CACHE_ONLY:
+                    mm.unload_all_models()
+                if purge_mode == MODE_FULL_PURGE:
+                    cls._request_purge(PromptServer.instance.prompt_queue, purge_mode)
+                mm.soft_empty_cache()
+                message = f"Immediate purge: {purge_mode}"
+                print(f"[PurgeVRAM] {message}")
+                cls._send_notification(message, notify_ui)
 
         return (anything,)
 
