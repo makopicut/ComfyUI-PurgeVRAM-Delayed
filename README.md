@@ -29,6 +29,7 @@ A queue-aware VRAM/RAM purge custom node for **ComfyUI** that keeps models loade
 - **Installation**: Clone the repository (`git clone https://github.com/makopicut/ComfyUI-PurgeVRAM-Delayed.git`) into `ComfyUI/custom_nodes` and restart ComfyUI.
 - **Node Parameters**: `anything` (pass-through), `delay_seconds` (default 3.0s), `purge_mode`, and `notify_ui`.
 - **Troubleshooting**: Use `--ipc=host` in Docker/Podman environments. From v1.1.0, `--disable-dynamic-vram` is no longer needed to keep models in RAM with `Offload to RAM`.
+- **Switching between workflows (Dynamic VRAM)**: By default, ComfyUI's RAM pressure cache releases the models of workflows that are not running as soon as another workflow starts (the default inactive-cache/pin threshold of `--cache-ram` is 100% of system RAM). To keep the models of several workflows in RAM, set the second value of `--cache-ram`, for example `--cache-ram 10 40`: inactive models stay in RAM until available RAM falls below 40 GB.
 
 ---
 
@@ -55,6 +56,7 @@ A queue-aware VRAM/RAM purge custom node for **ComfyUI** that keeps models loade
 - **インストール方法**: `ComfyUI/custom_nodes` 内でリポジトリをクローン (`git clone https://github.com/makopicut/ComfyUI-PurgeVRAM-Delayed.git`) し、ComfyUIを再起動。
 - **ノードパラメータ**: `anything`（パススルー）、`delay_seconds`（初期値3.0秒）、`purge_mode`、`notify_ui`。
 - **トラブルシューティング**: Docker/Podman環境では `--ipc=host` の使用を推奨。v1.1.0 からは、`Offload to RAM` でモデルを RAM に残すために `--disable-dynamic-vram` を付ける必要はありません。
+- **ワークフローを切り替えて使う場合（Dynamic VRAM）**: ComfyUI の RAM プレッシャーキャッシュは、既定では別のワークフローが始まった時点で、実行していないワークフローのモデルを解放します（`--cache-ram` の inactive キャッシュ／pin の閾値の既定値がシステム RAM の 100% のため）。複数のワークフローのモデルを RAM に残すには、`--cache-ram` の 2 つ目の値を指定します。例：`--cache-ram 10 40` なら、使用可能な RAM が 40 GB を下回るまで、実行していないモデルも RAM に残ります。
 
 ---
 
