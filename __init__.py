@@ -1,4 +1,5 @@
 import time
+import logging
 import threading
 import comfy.model_management as mm
 from server import PromptServer
@@ -29,13 +30,29 @@ _MB = 1024 * 1024
 _keep_ram_lock = threading.Lock()
 _keep_ram_requested = False
 _warned = set()
+_logged_once = set()
+
+# Messages come from the timer thread and from ComfyUI's prompt worker.
+# logging writes each message as one line, so they never run together.
+_logger = logging.getLogger("PurgeVRAM")
+
+
+def _log(message):
+    _logger.info(f"[PurgeVRAM] {message}")
 
 
 def _warn_once(key, message):
     if key in _warned:
         return
     _warned.add(key)
-    print(f"[PurgeVRAM] WARNING: {message}")
+    _logger.warning(f"[PurgeVRAM] {message}")
+
+
+def _log_once(key, message):
+    if key in _logged_once:
+        return
+    _logged_once.add(key)
+    _log(message)
 
 
 def _set_keep_ram(value):
@@ -89,8 +106,8 @@ def _offload_keep_ram():
         mm.free_memory(1e30, device, keep_loaded=dynamic)
 
     mm.soft_empty_cache()
-    print(f"[PurgeVRAM] Offload to RAM (dynamic VRAM): freed {vram_freed / _MB:.1f} MB of VRAM "
-          f"from {len(dynamic)} model(s), kept {ram_kept / _MB:.1f} MB in RAM.")
+    _log(f"Offload to RAM (dynamic VRAM): freed {vram_freed / _MB:.1f} MB of VRAM "
+         f"from {len(dynamic)} model(s), kept {ram_kept / _MB:.1f} MB in RAM.")
     return True
 
 
@@ -100,7 +117,9 @@ def _make_unload_all_models_wrapper(original):
             try:
                 if _offload_keep_ram():
                     return None
-                print("[PurgeVRAM] Offload to RAM: no dynamic VRAM models loaded, using ComfyUI's default unload.")
+                _log_once("no_dynamic",
+                          "Offload to RAM: no dynamic VRAM models loaded, using ComfyUI's default unload. "
+                          "(This message is shown once.)")
             except Exception as e:
                 _warn_once("offload_keep_ram",
                            f"Offload to RAM for dynamic VRAM failed ({e}). Falling back to ComfyUI's default unload. "
@@ -196,7 +215,7 @@ class PurgeVRAMNode:
                         cls._request_purge(queue, purge_mode)
 
                 if busy:
-                    print(f"[PurgeVRAM] ComfyUI is busy. Postponing purge for {delay_seconds}s...")
+                    _log(f"ComfyUI is busy. Postponing purge for {delay_seconds}s...")
                     cls._schedule_timer_unlocked(delay_seconds, purge_mode, notify_ui)
                     return
 
@@ -206,10 +225,10 @@ class PurgeVRAMNode:
                     message = "Unused VRAM cache cleaned (Models kept in VRAM)."
                 else:
                     message = f"Purge requested: {purge_mode}"
-                print(f"[PurgeVRAM] {message}")
+                _log(message)
                 cls._send_notification(message, notify_ui)
             except Exception as e:
-                print(f"[PurgeVRAM] Error during purge: {e}")
+                _logger.error(f"[PurgeVRAM] Error during purge: {e}")
 
     @classmethod
     def _cancel_timer_unlocked(cls):
@@ -234,7 +253,7 @@ class PurgeVRAMNode:
         with cls._lock:
             if delay_seconds > 0:
                 cls._schedule_timer_unlocked(delay_seconds, purge_mode, notify_ui)
-                print(f"[PurgeVRAM] Scheduled ({purge_mode}) in {delay_seconds} seconds.")
+                _log(f"Scheduled ({purge_mode}) in {delay_seconds} seconds.")
             else:
                 cls._cancel_timer_unlocked()
                 if purge_mode == MODE_CACHE_ONLY:
@@ -247,7 +266,7 @@ class PurgeVRAMNode:
                     with queue.mutex:
                         cls._request_purge(queue, purge_mode)
                     message = f"Purge requested (runs after the current prompt): {purge_mode}"
-                print(f"[PurgeVRAM] {message}")
+                _log(message)
                 cls._send_notification(message, notify_ui)
 
         return (anything,)
