@@ -23,11 +23,12 @@ A queue-aware VRAM/RAM purge custom node for **ComfyUI** that keeps models loade
 | `Offload to RAM (Keep in RAM)` | Unloads models from VRAM and keeps the execution cache | Faster reload from the RAM cache |
 | `OFF (Cache Only / Keep in VRAM)` | Releases only unused VRAM cache | Models stay in VRAM |
 
-- **How It Works**: A delayed purge never unloads models from the timer thread. It sends a request to ComfyUI's prompt worker (the same mechanism as the `/free` API), so unloading does not run concurrently with a job. With `delay_seconds = 0`, models are unloaded immediately during the current prompt, and in Full Purge mode the execution cache is cleared after that prompt finishes.
-- **Notes**: For a delayed Full Purge or Offload, the toast notification means the purge was *requested*. Because this node runs on every execution, nodes connected after it also re-run every time, so placing it at the end of the workflow is recommended.
+- **How It Works**: This node never unloads models from the timer thread or while a prompt is running. It sends a request to ComfyUI's prompt worker (the same mechanism as the `/free` API), and the worker unloads once no prompt is running. With `delay_seconds = 0`, the request is sent right away and handled as soon as the current prompt finishes (and any queued prompts after it).
+- **Dynamic VRAM**: With ComfyUI's Dynamic VRAM, `Offload to RAM` frees only VRAM and keeps the models loaded with their weights in RAM, so the next prompt does not read them from disk again. To do this, the node wraps ComfyUI's `unload_all_models()` and uses ComfyUI internals (`ModelPatcherDynamic.partially_unload`). It only changes the unload that this node requests in `Offload to RAM` mode. `Full Purge`, the `/free` API and other callers keep ComfyUI's default behaviour. If a ComfyUI update changes these internals, the node prints a warning and falls back to ComfyUI's default unload (models are then read from disk again). Tested with ComfyUI v0.49.3 and comfy-aimdo 0.6.2.
+- **Notes**: For Full Purge or Offload, the toast notification means the purge was *requested*. Because this node runs on every execution, nodes connected after it also re-run every time, so placing it at the end of the workflow is recommended.
 - **Installation**: Clone the repository (`git clone https://github.com/makopicut/ComfyUI-PurgeVRAM-Delayed.git`) into `ComfyUI/custom_nodes` and restart ComfyUI.
 - **Node Parameters**: `anything` (pass-through), `delay_seconds` (default 3.0s), `purge_mode`, and `notify_ui`.
-- **Troubleshooting**: Use `--disable-dynamic-vram` for fast 1–2s reloads on high-RAM systems, and `--ipc=host` in Docker/Podman environments.
+- **Troubleshooting**: Use `--ipc=host` in Docker/Podman environments. From v1.1.0, `--disable-dynamic-vram` is no longer needed to keep models in RAM with `Offload to RAM`.
 
 ---
 
@@ -47,16 +48,25 @@ A queue-aware VRAM/RAM purge custom node for **ComfyUI** that keeps models loade
 | `Offload to RAM (Keep in RAM)` | モデルを VRAM からアンロードし、実行キャッシュは保持 | RAM キャッシュから高速に復帰 |
 | `OFF (Cache Only / Keep in VRAM)` | 未使用の VRAM キャッシュのみ解放 | モデルは VRAM に残る |
 
-- **仕組み**: 遅延解放では、タイマースレッドから直接アンロードしません。ComfyUI のプロンプトワーカーに解放を依頼するため（`/free` API と同じ仕組み）、ジョブの実行と同時にアンロードが走ることはありません。`delay_seconds = 0` の場合は実行中のプロンプト内ですぐにアンロードし、Full Purge の実行キャッシュ破棄はそのプロンプトの完了後に行います。
-- **注意点**: 遅延実行の Full Purge / Offload では、トースト通知は解放を「依頼した」ことを示します。このノードは毎回実行されるため、後ろにつないだノードも毎回再実行されます。ワークフローの末端に置くのがおすすめです。
+- **仕組み**: タイマースレッドからも、プロンプトの実行中にも、直接アンロードしません。ComfyUI のプロンプトワーカーに解放を依頼し（`/free` API と同じ仕組み）、実行中のプロンプトが無くなった時点でワーカーがアンロードします。`delay_seconds = 0` の場合はすぐに依頼を出し、実行中のプロンプト（とその後ろに並んだプロンプト）が終わった時点で解放されます。
+- **Dynamic VRAM**: ComfyUI の Dynamic VRAM が有効な場合、`Offload to RAM` は VRAM だけを解放し、モデルは重みを RAM に残したまま読み込み済みとして保持します。次の生成でディスクから読み直すことはありません。このため、ノードは ComfyUI の `unload_all_models()` を包み、ComfyUI 内部の処理（`ModelPatcherDynamic.partially_unload`）を使っています。変わるのは、このノードが `Offload to RAM` で依頼した解放だけです。`Full Purge`、`/free` API、その他の呼び出しは ComfyUI 標準の動作のままです。ComfyUI の更新で内部の処理が変わった場合は、警告を出して ComfyUI 標準の解放に戻ります（その場合、次の生成でモデルをディスクから読み直します）。動作確認環境は ComfyUI v0.49.3 / comfy-aimdo 0.6.2 です。
+- **注意点**: Full Purge / Offload では、トースト通知は解放を「依頼した」ことを示します。このノードは毎回実行されるため、後ろにつないだノードも毎回再実行されます。ワークフローの末端に置くのがおすすめです。
 - **主な特徴・モード**: キュー監視型ディレイ実行、3段階のメモリ解放モード（Full Purge / Offload to RAM / OFF）、UIトースト通知・パススルー設計。
 - **インストール方法**: `ComfyUI/custom_nodes` 内でリポジトリをクローン (`git clone https://github.com/makopicut/ComfyUI-PurgeVRAM-Delayed.git`) し、ComfyUIを再起動。
 - **ノードパラメータ**: `anything`（パススルー）、`delay_seconds`（初期値3.0秒）、`purge_mode`、`notify_ui`。
-- **トラブルシューティング**: 大容量RAM環境では起動オプション `--disable-dynamic-vram`、Docker/Podman環境では `--ipc=host` の使用を推奨。
+- **トラブルシューティング**: Docker/Podman環境では `--ipc=host` の使用を推奨。v1.1.0 からは、`Offload to RAM` でモデルを RAM に残すために `--disable-dynamic-vram` を付ける必要はありません。
 
 ---
 
 ## Changelog
+
+### 1.1.0
+- With Dynamic VRAM, `Offload to RAM` now frees only VRAM and keeps models loaded with their weights in RAM, so the next prompt no longer reads them from disk. `--disable-dynamic-vram` is no longer needed for this.
+- `delay_seconds = 0` no longer unloads during the running prompt. The purge is requested and handled after the current prompt finishes.
+
+### 1.1.0（日本語）
+- Dynamic VRAM が有効でも、`Offload to RAM` は VRAM だけを解放し、モデルの重みを RAM に残すようになりました。次の生成でディスクから読み直さなくなります。このために `--disable-dynamic-vram` を付ける必要はなくなりました。
+- `delay_seconds = 0` でも、実行中のプロンプト内ではアンロードしなくなりました。解放を依頼し、実行中のプロンプトが終わった後に解放します。
 
 ### 1.0.1
 - Fixed a crash (`Cannot set version_counter for inference tensor`) caused by a race between the delayed purge and prompt execution. Updating is recommended.
